@@ -66,7 +66,7 @@ function assignObserverStart(playerId) {
   let plots = state.starts.get(playerId);
   if (!plots) {
     plots = observerPlots(state.usedPlots);
-    if (!plots) { log(`player ${playerId}: no water for the start`); return false; }
+    if (!plots) { log(`player ${playerId}: no plot for the start`); return false; }
     const setStart = state.raw.setStartPosition;
     let placed = false;
     try { placed = setStart(plots.start.index, playerId) !== false; } catch (e) { log(`ice start refused for ${playerId}: ${e}`); }
@@ -79,7 +79,7 @@ function assignObserverStart(playerId) {
     state.starts.set(playerId, plots);
   }
   if (!hasEye(playerId)) {
-    try { createObserverEye(playerId, plots); } catch (e) { log(`eye creation failed for ${playerId}: ${e}`); }
+    try { createObserverEye(playerId, plots, state.usedPlots); } catch (e) { log(`eye creation failed for ${playerId}: ${e}`); }
   }
   return true;
 }

@@ -1,7 +1,7 @@
 # Zatygold's Spectator
 
 A playable **Spectator** for **Sid Meier's Civilization VII**, single player and
-multiplayer. Current version: **1.1.7**.
+multiplayer. Current version: **1.1.8**.
 
 Pick **Spectator** as your leader to watch the game as a real player with no
 empire: whole-map vision, every leader's stats, screens and a Chronicle, the
@@ -136,6 +136,11 @@ Settings: `ui/setup/setup-config.js`, `ui/observer/observer-config.js`
 (`debug: true` logs diagnostics to `UI.log`).
 
 ## Changelog
+
+### 1.1.8
+
+- **Spectator's Eye** — moves only through the ice next to where it is created, never across the map (on maps with little ice, such as the Earth maps, it stays on the ice nearest the bottom of the map).
+- **Spectator's start** — always spawns: without ice it uses the open water nearest the bottom of the map (then any water, then land), and if the Eye cannot be created there, the next such tiles are tried.
 
 ### 1.1.7
 
