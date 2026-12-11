@@ -237,19 +237,6 @@
             </Actions>
         </ActionGroup>
 
-<!--*************************** GAME: MAP GENERATION ***************************************************-->
-
-        <!-- Runs in every map's generation, base or modded: hides the Spectator from
-             player counts and placement, then sets its own start on the ice. -->
-        <ActionGroup id="zom-game-mapgen" scope="game" criteria="zom-observer-in-game">
-            <Properties><LoadOrder>1100</LoadOrder></Properties>
-            <Actions>
-                <MapGenScripts>
-                    <Item>{zatygolds-observer-mode}maps/zom-observer-start.js</Item>
-                </MapGenScripts>
-            </Actions>
-        </ActionGroup>
-
 <!--*************************** GAME: BASE-GAME OVERRIDES **********************************************-->
 
         <!-- Copies of base-game files (changes marked "ZOM:"), loaded only in a game

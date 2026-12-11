@@ -21,9 +21,9 @@
 /**
  * Zatygold's Spectator - Observer start and Eye (gameplay scripts).
  *
- * Loaded into every map generation as a MapGenScript, and imported by the
- * map-globals override (which every map script and the Age-transition script
- * import). While a new map is generated:
+ * Imported by the map-globals override, which every map script (directly or
+ * through the game's placement and map utilities) and the Age-transition
+ * script import. While a new map is generated:
  * - the Observer is hidden from the Players lists, so any map script or
  *   placement mod (East vs West, FFA balancers...) counts, regions and spaces
  *   only the real players;
@@ -44,7 +44,7 @@ const HIDDEN_LISTS = ['getAliveMajorIds', 'getAliveIds', 'getAlive', 'getEverAli
 
 const log = (m) => console.log('[ZOM observer-start] ' + m);
 
-/** Shared by every loaded copy of this module (MapGenScript and map-globals import). */
+/** Shared by every loaded copy of this module in a context. */
 const state = globalThis.zomObserverStart ??= {
   installed: false,
   generating: false,

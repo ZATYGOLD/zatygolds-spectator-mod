@@ -7,8 +7,8 @@ import './zom-observer-start.js';   // ZOM: the Observer's start and Eye
  * Re-apply after game updates; see maps/zom-observer-start.js.
  *
  * ZOM: loads maps/zom-observer-start.js wherever this file is imported: every
- * map script (base maps, the Earth maps and custom maps alike, a fallback for
- * its MapGenScript) and the Age-transition script (the Observer's new Eye).
+ * map script (base maps, the Earth maps and custom maps alike) and the
+ * Age-transition script (the Observer's new Eye).
  */
 
 if (typeof GameInfo === "undefined") {
