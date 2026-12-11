@@ -141,6 +141,7 @@ Settings: `ui/setup/setup-config.js`, `ui/observer/observer-config.js`
 
 - **Multiplayer start** — fixes the desync on turn 1 after which players' starting locations swapped (with Advanced Start, a player could then lose the towns placed during it and keep only their capital): every player's game now leaves the Spectator out of start placement the same way, not only the game that sets up the map.
 - **Age transitions** — the Spectator's new Eye is placed in every player's game the same way (same cause as above).
+- **Chronicle** — a saved value the game has not committed (for example one written during a pause) is written again, so the Chronicle and the saved toggles are not lost.
 - **Mod file** — removes the map generation entry that never loaded; the Spectator's start is set through the `map-globals.js` override as before.
 - **Next Turn** — a turn the Spectator ends stays ended: on turn 1 of a multiplayer game each first meeting with a leader reopened it, so Next Turn kept coming back until most players had ended their turn. The Spectator can still un-ready the turn.
 

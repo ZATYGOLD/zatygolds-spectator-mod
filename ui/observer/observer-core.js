@@ -25,7 +25,7 @@
  * unless isObserverSeat() - other players are untouched.
  */
 import { InterfaceMode } from 'fs://game/core/ui/interface-modes/interface-modes.js';
-import { componentOf, createLogger, isObserverPlayer, leaderTypeOf, whenDefined, wrapMethod } from '../shared/zom-util.js';
+import { componentOf, createLogger, deferOnce, isObserverPlayer, leaderTypeOf, whenDefined, wrapMethod } from '../shared/zom-util.js';
 import { CONFIG } from './observer-config.js';
 
 const coreLog = createLogger('observer-core', CONFIG.debug);
@@ -97,11 +97,87 @@ function onScreenDock({ patch, place }, log) {
 
 // ============================ Saved values ============================
 
-/** The Observer's own player properties: saved with the game and kept across Age transitions (the store the game's UI catalogs use). */
+/**
+ * The Observer's own player properties: saved with the game and kept across Age transitions (the store the game's UI catalogs use).
+ * A write is committed by the game core (PlayerDynamicPropertyChanged), in the order sent, so every machine holds it. A write
+ * still pending once a later one is committed was dropped (e.g. sent while paused) and is written again, as is one pending
+ * CONFIG.savedResendMs (no later write to tell), up to CONFIG.savedResendAttempts times. A slow commit is waited for.
+ */
 const savedStore = () => Players.get(GameContext.localPlayerID)?.Tutorial;
 const canSave = () => !!savedStore();
 const readSaved = (key) => savedStore()?.getProperty(Database.makeHash(key));
-const writeSaved = (key, value) => savedStore()?.setProperty(Database.makeHash(key), value);
+const pendingWrites = new Map();   // key hash -> { key, value, seq, attempts, at }: written, not yet committed
+let writeSeq = 0;                  // order of the writes sent
+let committedSeq = 0;              // the latest write seen committed
+let resendTimer = null;
+let firstWrite = null;            // { key, at }: the first write, timed for the debug log
+
+const isCommitted = (hash, value) => String(savedStore()?.getProperty(hash)) === String(value);
+
+/** Write a saved value (one the store already holds, with none pending, sends nothing). */
+function writeSaved(key, value) {
+  const store = savedStore();
+  if (!store) return;
+  const hash = Database.makeHash(key);
+  if (!pendingWrites.has(hash) && isCommitted(hash, value)) return;
+  store.setProperty(hash, value);
+  if (!firstWrite) {
+    firstWrite = { key, at: Date.now() };
+    if (isCommitted(hash, value)) {
+      firstWrite.done = true;
+      coreLog.debug(`saved values: ${key} applied at once (local store)`);
+    }
+  }
+  pendingWrites.set(hash, { key, value, seq: ++writeSeq, attempts: 0, at: Date.now() });
+  armResend();
+}
+
+function armResend() {
+  if (resendTimer || pendingWrites.size === 0) return;
+  resendTimer = setTimeout(() => { resendTimer = null; settleWrites(true); }, CONFIG.savedResendMs);
+}
+
+/** Send a dropped write again, as the latest write; dropped for good after CONFIG.savedResendAttempts. */
+function resendWrite(store, hash, write, now) {
+  if (++write.attempts > CONFIG.savedResendAttempts) {
+    coreLog(`saved value ${write.key} never committed: dropped`);
+    pendingWrites.delete(hash);
+    return;
+  }
+  coreLog(`saved value ${write.key} not committed: written again (${write.attempts})`);
+  store.setProperty(hash, write.value);
+  write.seq = ++writeSeq;
+  write.at = now;
+}
+
+/** Drop the committed writes, then write again (not while paused) the dropped ones; timedOut: also those pending too long. */
+function settleWrites(timedOut = false) {
+  const store = savedStore();
+  if (!store) return;
+  const now = Date.now();
+  for (const [hash, write] of pendingWrites) {
+    if (!isCommitted(hash, write.value)) continue;
+    committedSeq = Math.max(committedSeq, write.seq);
+    pendingWrites.delete(hash);
+    if (write.key === firstWrite?.key && !firstWrite.done) {
+      firstWrite.done = true;
+      coreLog.debug(`saved values: ${write.key} committed after ${now - firstWrite.at} ms`);
+    }
+  }
+  if (!Configuration.getGame().isPaused) {
+    for (const [hash, write] of pendingWrites) {
+      if (write.seq < committedSeq || (timedOut && now - write.at >= CONFIG.savedResendMs)) resendWrite(store, hash, write, now);
+    }
+  }
+  armResend();
+}
+
+const queueSettle = deferOnce(settleWrites);
+
+onObserverReady(() => {
+  engine.on('PlayerDynamicPropertyChanged', (data) => { if (data?.player === GameContext.localPlayerID && pendingWrites.size) queueSettle(); });
+  engine.on('GamePauseStateChanged', () => settleWrites());
+});
 /** A saved on/off setting, else fallback. */
 const readSavedFlag = (key, fallback) => { const value = readSaved(key); return value == null ? fallback : !!value; };
 const writeSavedFlag = (key, on) => writeSaved(key, on ? 1 : 0);

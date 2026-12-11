@@ -46,6 +46,8 @@ const CONFIG = {
   followDwellMs: 3000,                  // Follow the Action: least time between camera moves
   followIdleMs: 5000,                   // Follow the Action: paused this long after the player's own input
   historyRecordDelayMs: 500,            // wait after a turn starts before recording the Chronicle's samples
+  savedResendMs: 30000,                 // a saved value not committed this long, with no later write committed, is written again
+  savedResendAttempts: 3,               // writes again before an uncommitted value is logged and dropped
   ribbonSeedAttempts: 30,               // tries to populate the ribbon once the HUD exists
   ribbonSeedIntervalMs: 500,
   combatPreviewLift: 'translateY(-4.5rem)',  // keeps the combat preview above the unit panel
