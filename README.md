@@ -1,7 +1,7 @@
 # Zatygold's Spectator
 
 A playable **Spectator** for **Sid Meier's Civilization VII**, single player and
-multiplayer. Current version: **1.1.8**.
+multiplayer. Current version: **1.1.9**.
 
 Pick **Spectator** as your leader to watch the game as a real player with no
 empire: whole-map vision, every leader's stats, screens and a Chronicle, the
@@ -136,6 +136,12 @@ Settings: `ui/setup/setup-config.js`, `ui/observer/observer-config.js`
 (`debug: true` logs diagnostics to `UI.log`).
 
 ## Changelog
+
+### 1.1.9
+
+- **Multiplayer start** — fixes the desync on turn 1 after which players' starting locations swapped (with Advanced Start, a player could then lose the towns placed during it and keep only their capital): every player's game now leaves the Spectator out of start placement the same way, not only the game that sets up the map.
+- **Age transitions** — the Spectator's new Eye is placed in every player's game the same way (same cause as above).
+- **Next Turn** — a turn the Spectator ends stays ended: on turn 1 of a multiplayer game each first meeting with a leader reopened it, so Next Turn kept coming back until most players had ended their turn. The Spectator can still un-ready the turn.
 
 ### 1.1.8
 

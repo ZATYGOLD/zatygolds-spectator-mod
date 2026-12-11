@@ -7,8 +7,8 @@
         <SpecialThanks>LOC_MOD_ZOM_SPECIAL_THANKS</SpecialThanks>
         <Package>Mod</Package>
         <AffectsSavedGames>0</AffectsSavedGames>
-        <Version>1.1.8</Version>
-        <LastUpdated>2026-12-11</LastUpdated>
+        <Version>1.1.9</Version>
+        <LastUpdated>2026-12-12</LastUpdated>
         <ShowInBrowser>1</ShowInBrowser>
     </Properties>
 

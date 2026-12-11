@@ -32,6 +32,11 @@
  *   start back and creates no second Eye.
  * An Age transition resets units, so each Observer gets a new Eye once the
  * transition's own pass is done (RequestMapInitData does not fire there).
+ * Multiplayer: every machine generates the map and must place the same starts
+ * and Eyes, or the game desyncs on turn 1 and players' starts swap. The
+ * engine's Request* events may reach only one machine, so nothing depends on
+ * them alone: GenerateMap begins the map where RequestMapInitData did not,
+ * and the final and Age-transition passes follow the scripts' own listeners.
  */
 import { createObserverEye, hasEye, isObserverPlayerId, observerPlots, placeObserverEyes } from './zom-observer-eye.js';
 
@@ -44,7 +49,8 @@ const state = globalThis.zomObserverStart ??= {
   installed: false,
   generating: false,
   showObservers: false,     // this map indexes its starts by player ID: the Observer stays listed
-  finalPass: false,         // the GenerateMap final pass is registered
+  mapBegun: false,          // RequestMapInitData began this map: GenerateMap does not begin it again
+  followers: null,          // event -> pass kept behind that event's other listeners (null: not wrapped yet, false: engine.on read-only)
   raw: {},
   observerIds: null,
   starts: new Map(),
@@ -130,16 +136,55 @@ function startsIndexedByPlayerId() {
   } catch (e) { return false; }
 }
 
-function beginMapGeneration() {
+/** (Re)register a listener behind every listener of the event so far (a repeat moves it, never doubles it). */
+function keepBehind(event, listener) {
+  if (typeof engine.off === 'function') engine.off(event, listener);
+  engine.on(event, listener);
+}
+
+/**
+ * Keep a pass behind every other listener of an event, including those registered after this
+ * module loads (the map or Age-transition script's own): engine.on is wrapped once per context.
+ */
+function followListeners(event, pass) {
+  if (state.followers === null) {
+    const on = engine.on;
+    const wrapped = function (name, listener, ...rest) {
+      const result = on.call(this, name, listener, ...rest);
+      const behind = state.followers.get(name);
+      if (behind && listener !== behind) keepBehind(name, behind);
+      return result;
+    };
+    try { engine.on = wrapped; } catch (e) { /* checked below */ }
+    state.followers = engine.on === wrapped ? new Map() : false;
+    if (!state.followers) log('listeners not followed: engine.on is read-only');
+  }
+  if (state.followers) state.followers.set(event, pass);
+}
+
+const followed = (event) => !!state.followers && state.followers.has(event);
+
+/** A new map: the Observer hidden from the player lists and its start chosen afresh. */
+function beginMapGeneration(source) {
+  log(`map generation begun by ${source}`);
   state.generating = true;
   state.showObservers = startsIndexedByPlayerId();
   state.observerIds = null;
   state.starts = new Map();
   state.usedPlots = new Set();
-  // Registered now, after the map script's own GenerateMap listener: a final pass once every start is placed (once per context).
-  if (state.finalPass) return;
-  state.finalPass = true;
-  engine.on('GenerateMap', ensureObserverStarts);
+  // Behind the map script's own GenerateMap listener: a final pass once every start is placed.
+  if (!followed('GenerateMap')) keepBehind('GenerateMap', ensureObserverStarts);
+}
+
+function onRequestMapInitData() {
+  beginMapGeneration('RequestMapInitData');
+  state.mapBegun = true;
+}
+
+/** Before the map script's own GenerateMap listener (this module is imported first): the begin where RequestMapInitData was not sent. */
+function onGenerateMap() {
+  if (!state.mapBegun) beginMapGeneration('GenerateMap');
+  state.mapBegun = false;
 }
 
 /** A new Eye for each Observer after an Age transition (one that still has its Eye keeps it). */
@@ -154,13 +199,13 @@ function placeEyesAfterTransition() {
  */
 function onAgeInitialization() {
   state.generating = false;
-  if (typeof engine.off === 'function') engine.off('GenerateAgeTransition', placeEyesAfterTransition);   // a repeat is harmless: an Eye is never placed twice
-  engine.on('GenerateAgeTransition', placeEyesAfterTransition);
+  keepBehind('GenerateAgeTransition', placeEyesAfterTransition);   // a repeat is harmless: an Eye is never placed twice
 }
 
 /**
  * Map generation (where StartPositioner exists): the Observer hidden from the player lists
- * and its start routed to the ice. Every context: the Age initialization hook.
+ * and its start routed to the ice. Every context: the Age initialization hook and the
+ * Age-transition pass kept behind the transition script.
  */
 function installObserverStarts() {
   if (state.installed || typeof engine === 'undefined' || typeof Players === 'undefined') return;
@@ -168,10 +213,14 @@ function installObserverStarts() {
   try {
     // Hidden until the game's initialization after the map, so every placement step sees only the real players.
     engine.on('RequestAgeInitializationParameters', onAgeInitialization);
-    if (typeof StartPositioner === 'undefined') return;
-    hideObserversFromLists();
-    routeStartPositions();
-    engine.on('RequestMapInitData', beginMapGeneration);
+    if (typeof StartPositioner !== 'undefined') {
+      hideObserversFromLists();
+      routeStartPositions();
+      engine.on('RequestMapInitData', onRequestMapInitData);
+      engine.on('GenerateMap', onGenerateMap);
+      followListeners('GenerateMap', ensureObserverStarts);
+    }
+    followListeners('GenerateAgeTransition', placeEyesAfterTransition);
   } catch (e) { log('could not install: ' + e); }
 }
 

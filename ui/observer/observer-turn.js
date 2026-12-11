@@ -31,13 +31,16 @@
  * Balanced Multiplayer opens it for everyone). A complete Age waits for one
  * click on the End Turn button (Transition to Next Age); the transition then
  * runs by itself, including the loading screen's Continue (single player).
+ * A turn the Observer ended stays ended: when the game reopens it (each first
+ * meeting does, all through turn 1 in multiplayer), it is ended again once
+ * nothing blocks it, unless the player un-readied it.
  * The End Turn button hides while turns end automatically. Turn and
  * notification sounds are muted for the Observer.
  */
 import { PanelAction } from 'fs://game/base-standard/ui/action/panel-action.js';
 import { Audio } from 'fs://game/core/ui/audio-base/audio-support.js';
 import { InterfaceMode } from 'fs://game/core/ui/interface-modes/interface-modes.js';
-import { createLogger, isAgeEnding, isAgeTransitionInProgress, setStyle, wrapMethod } from '../shared/zom-util.js';
+import { createLogger, deferOnce, isAgeEnding, isAgeTransitionInProgress, setStyle, wrapMethod } from '../shared/zom-util.js';
 import { CONFIG } from './observer-config.js';
 import { isObserverSeat, onObserverReady, savedToggle } from './observer-core.js';
 import { resolveNotification } from './observer-prompts.js';
@@ -58,6 +61,7 @@ const autoEnd = savedToggle('ZOM_AUTO_END_TURN', CONFIG.autoEndTurn);
 let transitionStarted = false;   // the Observer ended the Age's last turn: the transition runs by itself
 let sentAutomatically = false;   // this turn's completion came from Auto End Turn (not the player's click)
 let stuck = false;               // a blocker that could not be answered: the End Turn button is shown
+let heldTurn = -1;               // the turn the Observer ended (by click or automatically): ended again if the game reopens it
 let retryTimer = null;
 let blockedRetries = 0;
 let watchdog = null;
@@ -89,16 +93,17 @@ function describeTurn() {
     + `unready ${GameContext.hasSentTurnUnreadyThisTurn()}, ageEnding ${isAgeEnding()}, notifications [${notifications.join(', ')}]`;
 }
 
-/** A turn still open long after it began: logged, then ended again (or retried). */
+/** A turn still open long after it began, or a held turn reopened: logged, then ended again (or retried). */
 function checkStuckTurn() {
   watchdog = null;
-  if (!endsAutomatically() || !isObserverSeat()) return;
+  if (!keepsTurnEnded() || !isObserverSeat()) return;
   if (!isPaused()) {
     try {
       if (!turnActive()) return;
-      log(`turn ${Game.turn} still open: ${describeTurn()}`);
-      if (GameContext.hasSentTurnComplete()) resendTurnComplete();
-      else tryEndTurn();
+      const sent = GameContext.hasSentTurnComplete();
+      if (!sent || endsAutomatically()) log(`turn ${Game.turn} still open: ${describeTurn()}`);
+      if (!sent) tryEndTurn();
+      else if (endsAutomatically()) resendTurnComplete();   // a held turn still waiting on others is left as it is
     } catch (e) { log(`watchdog failed: ${e}`); }
   }
   armWatchdog();   // kept running while paused: a pause is when completions get dropped
@@ -112,8 +117,15 @@ function armWatchdog() {
 /** On and the Age still running, or the transition the Observer started is under way. */
 const endsAutomatically = () => (autoEnd.get() && !isAgeEnding()) || transitionStarted || isAgeTransitionInProgress();
 
-/** Send the turn's completion again (the engine dropped it); who sent it first is kept. */
+/** This turn was ended by the Observer and not un-readied since. */
+const holdsTurn = () => heldTurn === Game.turn;
+
+/** The turn is ended again whenever it is open: it ends automatically, or the Observer already ended it. */
+const keepsTurnEnded = () => endsAutomatically() || holdsTurn();
+
+/** Send the turn's completion again (the engine dropped it, or the game reopened the turn); who sent it first is kept. */
 function resendTurnComplete() {
+  heldTurn = Game.turn;
   UI.Player.deselectAllUnits();
   GameContext.sendTurnComplete();
 }
@@ -135,9 +147,10 @@ function setStuck(on) {
 function tryEndTurn() {
   clearTimeout(retryTimer);
   retryTimer = null;
-  if (!endsAutomatically() || !isObserverSeat()) return;
+  if (!keepsTurnEnded() || !isObserverSeat()) return;
   try {
-    if (!turnActive() || GameContext.hasSentTurnComplete() || GameContext.hasSentTurnUnreadyThisTurn()) return;
+    if (!turnActive() || GameContext.hasSentTurnComplete()) return;
+    if (!holdsTurn() && GameContext.hasSentTurnUnreadyThisTurn()) return;
     if (isPaused() || blocked()) {
       if (!isPaused()) {
         clearBlocker(++blockedRetries === CONFIG.autoEndTurnReportRetries);
@@ -148,7 +161,10 @@ function tryEndTurn() {
     }
     blockedRetries = 0;
     setStuck(false);
-    sendTurnComplete();
+    if (holdsTurn()) {
+      log(`turn ${Game.turn} reopened by the game: ended again`);
+      resendTurnComplete();
+    } else sendTurnComplete();
   } catch (e) { log(`auto end turn failed: ${e}`); }
 }
 
@@ -162,7 +178,7 @@ function recoverAfterPause() {
     }
   } catch (e) { log(`turn recovery failed: ${e}`); }
   tryEndTurn();
-  if (endsAutomatically()) armWatchdog();
+  if (keepsTurnEnded()) armWatchdog();
 }
 
 const later = (fn) => () => setTimeout(fn, CONFIG.autoEndTurnDelayMs);
@@ -189,6 +205,27 @@ function hideWaitingOnYou() {
     return isObserverSeat() ? this.lastPlayerMessageHide?.() : base(...args);
   });
 }
+
+/** The End Turn button's turn end holds the turn (watched by the watchdog); its un-ready releases it. */
+function holdClickedTurns() {
+  wrapMethod(PanelAction.prototype, 'sendEndTurn', function (base, ...args) {
+    if (isObserverSeat()) {
+      heldTurn = Game.turn;
+      armWatchdog();
+    }
+    return base(...args);
+  });
+  wrapMethod(PanelAction.prototype, 'sendUnreadyTurn', function (base, ...args) {
+    if (isObserverSeat()) heldTurn = -1;
+    return base(...args);
+  });
+}
+
+/** Events that come with the game reopening a turn (a first meeting's notification and diplomacy session, other players' turns). */
+const REOPEN_EVENTS = ['NotificationAdded', 'NotificationDismissed', 'DiplomacySessionClosed', 'RemotePlayerTurnBegin', 'RemotePlayerTurnEnd'];
+
+/** A held turn the game reopened is ended again, once its prompts have been answered. */
+const queueHeldTurnCheck = deferOnce(() => { if (holdsTurn()) tryEndTurn(); }, CONFIG.autoEndTurnDelayMs);
 
 /** Hide the End Turn button while the turn ends automatically (shown again when paused, stuck or off). */
 function updateEndTurnButton() {
@@ -269,16 +306,19 @@ function setAutoEndTurn(on) {
   retryTimer = null;
   watchdog = null;
   sentAutomatically = false;   // the turn is un-readied: the player ends it from here
+  heldTurn = -1;
   try { if (Players.get(GameContext.localPlayerID)?.canUnreadyTurn) GameContext.sendUnreadyTurn(); }
   catch (e) { log(`unready failed: ${e}`); }
 }
 
 hideWaitingOnYou();
+holdClickedTurns();
 try { Loading.runWhenLoaded(() => beginNextAge()); } catch (e) { log(`begin next age not watched: ${e}`); }
 onObserverReady(() => {
   muteTurnSounds();
   engine.on('LocalPlayerTurnBegin', () => { sentAutomatically = false; });
   for (const event of ['LocalPlayerTurnBegin', 'GameAgeEnded']) engine.on(event, later(onTurnState));
+  for (const event of REOPEN_EVENTS) engine.on(event, queueHeldTurnCheck);
   engine.on('LocalPlayerTurnEnd', onTurnEnd);
   window.addEventListener('interface-mode-changed', onInterfaceMode);
   engine.on('GamePauseStateChanged', () => { setTimeout(updateEndTurnButton, 0); later(recoverAfterPause)(); });
