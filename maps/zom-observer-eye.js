@@ -24,13 +24,18 @@
  * Used by zom-observer-start.js (map generation and Age transitions): creates
  * each Observer's Eye on open water by the ocean ice nearest the bottom-center
  * of the map, then moves it onto the ice (the engine refuses to create units on
- * ice but allows the move): the ocean ice farthest from any other plot nearby,
- * since a stealthed unit still shows to units next to it.
+ * ice but allows the move): the deepest ocean ice connected to it within a few
+ * rings, since a stealthed unit still shows to units next to it.
+ * Backups, so the Observer always spawns: without ice, the open water nearest
+ * the bottom-center (then any water, then land); if the Eye cannot be created
+ * there, the next such plots are tried.
  */
 // Gameplay scripts cannot import ui/shared/zom-util.js, so the Observer check is repeated here.
 const OBSERVER_LEADER = 'LEADER_ZOM_OBSERVER';
 const EYE_UNIT = 'UNIT_ZOM_OBSERVER_EYE';
-const ICE_DEPTH = 3;   // rings of ice wanted around the Eye
+const ICE_DEPTH = 3;          // rings of ice wanted around the Eye
+const ICE_SEARCH_RINGS = 4;   // how far through connected ice the Eye may move from where it is created
+const EYE_BACKUP_TRIES = 20;  // other plots tried when the Eye cannot be created where planned
 
 const log = (m) => console.log('[ZOM observer-eye] ' + m);
 
@@ -79,16 +84,30 @@ function iceDepth(p, max) {
   return max;
 }
 
-/** The deepest ocean ice (nearest the bottom-center among equals), or null. */
-function deepestIce(plots) {
-  let best = null, bestDepth = -1;
-  for (const p of plots) {
-    if (!isOceanIce(p)) continue;
-    const depth = iceDepth(p, ICE_DEPTH);
-    if (depth > bestDepth) { best = p; bestDepth = depth; }
-    if (depth >= ICE_DEPTH) break;
+const withIndex = (p) => ({ x: p.x, y: p.y, index: p.y * GameplayMap.getGridWidth() + p.x });
+
+/**
+ * The deepest unused ocean ice connected to origin within ICE_SEARCH_RINGS (nearest origin among
+ * equals), else origin. A map with little ice (the Earth maps) keeps the Eye where it is created.
+ */
+function deepestIceNear(origin, usedPlots) {
+  const seen = new Set([plotKey(origin)]);
+  let frontier = [origin], best = origin, bestDepth = iceDepth(origin, ICE_DEPTH);
+  for (let ring = 1; ring <= ICE_SEARCH_RINGS && bestDepth < ICE_DEPTH && frontier.length; ring++) {
+    const next = [];
+    for (const q of frontier) {
+      for (const n of neighbors(q, isOceanIce)) {
+        if (seen.has(plotKey(n))) continue;
+        seen.add(plotKey(n));
+        next.push(n);
+        if (usedPlots.has(withIndex(n).index)) continue;
+        const depth = iceDepth(n, ICE_DEPTH);
+        if (depth > bestDepth) { best = n; bestDepth = depth; }
+      }
+    }
+    frontier = next;
   }
-  return best;
+  return withIndex(best);
 }
 
 /** Every plot not in usedPlots, nearest the bottom-center of the map first (row 0 is the bottom). */
@@ -103,31 +122,65 @@ function plotsFromBottomCenter(usedPlots) {
   return plots.sort((a, b) => a.d - b.d);
 }
 
-/** { start, water }: the Eye's tile (the ice) and where it is created; the start plot is added to usedPlots. Null without water. */
+/** Backup plots, in the order of plots (nearest the bottom-center first): open water, then any water, then land. */
+function backupPlots(plots) {
+  return [...plots.filter(isOpenWater), ...plots.filter((p) => isWater(p) && !isOpenWater(p)), ...plots.filter((p) => !isWater(p))];
+}
+
+/** The ice next to open water nearest the bottom-center and the Eye's tile there, or null. */
+function icePlots(plots, usedPlots) {
+  try {
+    const ice = plots.find((p) => isOceanIce(p) && neighbors(p, isOpenWater).length > 0);
+    if (!ice) return null;
+    let start = ice;
+    try { start = deepestIceNear(ice, usedPlots); } catch (e) { log(`ice search failed: ${e}`); }
+    return { start, water: neighbors(ice, isOpenWater)[0] };
+  } catch (e) { log(`ice search failed: ${e}`); return null; }
+}
+
+/** { start, water }: the Eye's tile and where it is created; the start plot is added to usedPlots. Null only on an empty map. */
 function observerPlots(usedPlots) {
   const plots = plotsFromBottomCenter(usedPlots);
-  const ice = plots.find((p) => isOceanIce(p) && neighbors(p, isOpenWater).length > 0);
-  const start = ice ? deepestIce(plots) ?? ice : plots.find(isOpenWater);
+  const found = icePlots(plots, usedPlots);
+  const start = found?.start ?? backupPlots(plots)[0];
   if (!start) return null;
   usedPlots.add(start.index);
-  return { start, water: ice ? neighbors(ice, isOpenWater)[0] : start };
+  return found ?? { start, water: start };
 }
 
 const onPlot = (unitId, p) => { const loc = Units.get(unitId)?.location; return !!loc && loc.x === p.x && loc.y === p.y; };
 
-/** Create the Eye on the water, then move it onto the start plot (the ice). */
-function createObserverEye(playerId, { start, water }) {
+/** The new unit's ID, or null (validated first, then not). */
+function createEyeAt(playerId, p) {
   const type = GameInfo.Units.lookup(EYE_UNIT)?.$hash ?? Database.makeHash(EYE_UNIT);
-  let result = Units.create(playerId, { Type: type, Location: { x: water.x, y: water.y }, Validate: true });
-  if (!result?.Success) result = Units.create(playerId, { Type: type, Location: { x: water.x, y: water.y }, Validate: false });
-  if (!result?.Success || !result.ID) { log(`player ${playerId}: eye could not be created`); return; }
-  if (!onPlot(result.ID, water)) Units.setLocation(result.ID, { x: water.x, y: water.y });
-  if (start.x !== water.x || start.y !== water.y) {
-    Units.setLocation(result.ID, { x: start.x, y: start.y });
-    if (!onPlot(result.ID, start)) Units.setLocation(result.ID, { x: water.x, y: water.y });
+  for (const validate of [true, false]) {
+    try {
+      const result = Units.create(playerId, { Type: type, Location: { x: p.x, y: p.y }, Validate: validate });
+      if (result?.Success && result.ID) {
+        if (!onPlot(result.ID, p)) Units.setLocation(result.ID, { x: p.x, y: p.y });
+        return result.ID;
+      }
+    } catch (e) { /* next */ }
   }
-  const loc = Units.get(result.ID)?.location;
+  return null;
+}
+
+/** Create the Eye on the water, then move it onto the start plot (the ice); else on the first backup plot that takes it. */
+function createObserverEye(playerId, { start, water }, usedPlots = new Set()) {
+  let id = createEyeAt(playerId, water);
+  if (id && (start.x !== water.x || start.y !== water.y)) {
+    Units.setLocation(id, { x: start.x, y: start.y });
+    if (!onPlot(id, start)) Units.setLocation(id, { x: water.x, y: water.y });
+  }
+  if (!id) {
+    for (const p of backupPlots(plotsFromBottomCenter(usedPlots)).slice(0, EYE_BACKUP_TRIES)) {
+      if ((id = createEyeAt(playerId, p))) { log(`player ${playerId}: eye placed on a backup plot`); break; }
+    }
+  }
+  if (!id) { log(`player ${playerId}: eye could not be created`); return false; }
+  const loc = Units.get(id)?.location;
   log(`player ${playerId}: eye at (${loc?.x},${loc?.y})`);
+  return true;
 }
 
 function hasEye(playerId) {
@@ -142,8 +195,8 @@ function placeObserverEyes() {
     if (!isObserverPlayerId(playerId) || hasEye(playerId)) continue;
     try {
       const plots = observerPlots(usedPlots);
-      if (plots) createObserverEye(playerId, plots);
-      else log(`player ${playerId}: no water for the eye`);
+      if (plots) createObserverEye(playerId, plots, usedPlots);
+      else log(`player ${playerId}: no plot for the eye`);
     } catch (e) { log(`eye placement failed for ${playerId}: ${e}`); }
   }
 }
